@@ -20,6 +20,7 @@ export type ApplicationResult = {
     biography?: string | null;
     stated_total_household_income?: number | null;
     stated_affordability_percentage?: number | null;
+    stated_income_sources?: OtherIncome[];
   };
   applicants: Applicant[];
   other_incomes: OtherIncome[];
@@ -53,6 +54,7 @@ export type Applicant = {
     length: string | null;
   };
   annual_salary_reference?: number | null;
+  stated_annual_salary_reference?: number | null;
   income?: {
     net_pay_amount: number;
     raw_detected_value: number | null;

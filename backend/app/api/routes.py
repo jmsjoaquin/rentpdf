@@ -40,6 +40,8 @@ async def process_pdf(file: UploadFile = File(...)) -> dict:
         for applicant in applicants:
             applicant_income = income["income_by_applicant"].get(applicant["name"])
             applicant["income"] = applicant_income
+            if applicant_income and applicant_income.get("annual_salary_reference") is not None:
+                applicant["annual_salary_reference"] = applicant_income["annual_salary_reference"]
 
         warnings = [
             *extraction.warnings,

@@ -7,6 +7,7 @@ import { useEffect, useState } from "react";
 import { AffordabilityCard } from "@/components/AffordabilityCard";
 import { ApplicantTable } from "@/components/ApplicantTable";
 import { ApplicationDetailsCard } from "@/components/ApplicationDetailsCard";
+import { EmailReportPanel } from "@/components/EmailReportPanel";
 import { IncomeBreakdown } from "@/components/IncomeBreakdown";
 import { OtherIncomeTable } from "@/components/OtherIncomeTable";
 import { ReportPanel } from "@/components/ReportPanel";
@@ -73,6 +74,7 @@ export default function ReviewPage() {
             <IncomeBreakdown result={result} onChange={updateResult} />
             <OtherIncomeTable result={result} onChange={updateResult} />
             <AffordabilityCard result={result} />
+            <EmailReportPanel result={result} />
             <ReportPanel result={result} />
             <WarningsList warnings={result.warnings} />
           </div>

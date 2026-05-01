@@ -51,13 +51,13 @@ def extract_pdf_text(path: str) -> ExtractionResult:
 
 
 def _extract_blank_pages_with_ocr(path: str, page_indexes: list[int]) -> tuple[str, str | None]:
-    paddle_text = _extract_blank_pages_with_paddleocr(path, page_indexes)
-    if paddle_text.strip():
-        return paddle_text, "PaddleOCR"
-
     tesseract_text = _extract_blank_pages_with_tesseract(path, page_indexes)
     if tesseract_text.strip():
         return tesseract_text, "Tesseract"
+
+    paddle_text = _extract_blank_pages_with_paddleocr(path, page_indexes)
+    if paddle_text.strip():
+        return paddle_text, "PaddleOCR"
 
     return "", None
 
@@ -74,9 +74,9 @@ def _extract_blank_pages_with_tesseract(path: str, page_indexes: list[int]) -> s
     try:
         pdf = pdfium.PdfDocument(path)
         text_parts = []
-        for page_index in page_indexes:
+        for position, page_index in enumerate(page_indexes):
             page = pdf[page_index]
-            bitmap = page.render(scale=2)
+            bitmap = page.render(scale=4 if position == 0 else 2)
             image = bitmap.to_pil()
             text_parts.append(pytesseract.image_to_string(image))
         return "\n".join(text_parts)

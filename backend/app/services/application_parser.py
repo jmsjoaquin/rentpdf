@@ -3,6 +3,28 @@ from datetime import date, datetime
 
 MAX_APPLICANTS = 6
 
+MULTIPLIERS = {
+    "weekly": 52,
+    "fortnightly": 26,
+    "monthly": 12,
+    "annual": 1,
+}
+
+APPFOLIO_INCOME_LABELS = {
+    "salary": "Salary",
+    "existing rental income": "Existing rental income",
+    "rental income": "Rental income",
+    "dividend income": "Dividend income",
+    "investment income": "Investment income",
+    "centrelink": "Centrelink",
+    "government benefit": "Government benefit",
+    "benefits": "Benefits",
+    "family allowance": "Family allowance",
+    "child support": "Child support",
+    "pension": "Pension",
+    "other income": "Other income",
+}
+
 APPLICATION_LABELS = [
     "Applicant's Name",
     "Property Address",
@@ -249,7 +271,7 @@ def _parse_appfolio_application(text: str, warnings: list[str]) -> dict:
         warnings.append("Missing applicant name")
         applicants = [{"name": "Applicant 1", "age": None, "employment": _empty_employment(), "annual_salary_reference": None}]
 
-    rent_amount = _first_money_before_label(text, "Rent offer per week")
+    rent_amount = _parse_appfolio_weekly_rent(text)
     if rent_amount is None:
         warnings.append("Missing rent")
 
@@ -281,9 +303,10 @@ def _parse_appfolio_application(text: str, warnings: list[str]) -> dict:
         "rental_history": _parse_rental_history(text),
         "rental_reference_status": _parse_rental_reference_status(text),
         "biography": _parse_meet_section(text),
-        "stated_total_household_income": None,
+        "stated_total_household_income": _first_match_money(r"(?is)total income per year\s+\$?([\d,]+(?:\.\d{2})?)", text),
         "stated_affordability_percentage": None,
-        "other_income_candidates": _parse_appfolio_other_incomes(text, warnings),
+        "stated_income_sources": _parse_appfolio_income_sources(text, include_salary=True),
+        "other_income_candidates": [],
     }
 
     return {
@@ -315,15 +338,14 @@ def _parse_appfolio_applicant(block: dict) -> dict:
     block_text = block["text"]
     dob = _first_match(r"(?im)^.*?(\d{1,2}\s+[A-Z][a-z]+\s*\d{4})\s*$", block_text)
     employment = _parse_appfolio_employment(block_text)
-    stated_income = _first_money_before_label(block_text, "Total income")
-    if stated_income is None:
-        stated_income = _first_match_money(r"(?is)total income per year\s+\$?([\d,]+(?:\.\d{2})?)", block_text)
+    stated_income = _parse_appfolio_salary_income(block_text)
 
     return {
         "name": _clean_name(block["name"]),
         "age": _age_from_dob(dob),
         "employment": employment,
-        "annual_salary_reference": stated_income,
+        "annual_salary_reference": None,
+        "stated_annual_salary_reference": stated_income,
     }
 
 
@@ -374,6 +396,21 @@ def _parse_appfolio_property_address(text: str) -> str | None:
     return ", ".join(address_lines[:2]) if address_lines else (lines[0] if lines else None)
 
 
+def _parse_appfolio_weekly_rent(text: str) -> float | None:
+    weekly_rent = _first_match_money(r"(?is)\$?\s*([\d,]+(?:\.\d{2})?)\s*(?:per\s*)?week\b", text)
+    if weekly_rent is not None:
+        return weekly_rent
+
+    rent_offer = re.search(
+        r"(?is)\$?\s*([\d,]+(?:\.\d{2})?)\s*\n+\s*(?:Lease start date\s+)?Rent offer per week",
+        text,
+    )
+    if rent_offer:
+        return float(rent_offer.group(1).replace(",", ""))
+
+    return _first_money_before_label(text, "Rent offer per week")
+
+
 def _parse_appfolio_inspected(text: str) -> str | None:
     if re.search(r"(?is)Yes\s*\([^)]*\).*?Inspected property", text):
         return "Yes"
@@ -419,37 +456,75 @@ def _parse_meet_section(text: str) -> str | None:
 
 
 def _parse_appfolio_other_incomes(text: str, warnings: list[str]) -> list[dict]:
-    results = []
-    source_match = re.search(r"(?is)Sources of income\s+(.*?)(?:\nRent as % of income|\nWe calculate|\nSupporting documents|\Z)", text)
-    if source_match:
-        source_text = " ".join(source_match.group(1).split())
-        if "existing rental income" in source_text.lower():
-            amounts = re.findall(
-                r"\$?\s*([\d,]+(?:\.\d{2})?)\s+per\s+(week|fortnight|month|year)",
-                source_text,
-                flags=re.IGNORECASE,
-            )
-            if len(amounts) >= 2:
-                amount, frequency = amounts[1]
-                results.append(
-                    {
-                        "label": "Existing rental income",
-                        "amount": float(amount.replace(",", "")),
-                        "frequency": _normalise_frequency_word(frequency),
-                    }
-                )
-            elif amounts:
-                amount, frequency = amounts[0]
-                results.append(
-                    {
-                        "label": "Existing rental income",
-                        "amount": float(amount.replace(",", "")),
-                        "frequency": _normalise_frequency_word(frequency),
-                    }
-                )
-            else:
-                warnings.append("Missing other income frequency")
+    results = _parse_appfolio_income_sources(text, include_salary=False)
     return results or _parse_other_incomes(text, warnings)
+
+
+def _parse_appfolio_salary_income(text: str) -> float | None:
+    annual_salary = _first_match_money(r"(?is)\bAnnual Salary\s*:?\s*\$?([\d,]+(?:\.\d{2})?)", text)
+    if annual_salary is not None:
+        return annual_salary
+
+    for source in _parse_appfolio_income_sources(text, include_salary=True):
+        if source["label"] == "Salary" and source["frequency"] in MULTIPLIERS:
+            return round(source["amount"] * MULTIPLIERS[source["frequency"]], 2)
+    return None
+
+
+def _parse_appfolio_income_sources(text: str, include_salary: bool) -> list[dict]:
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    results: list[dict] = []
+    seen: set[tuple[str, float, str]] = set()
+
+    for index, line in enumerate(lines):
+        labels = _appfolio_income_labels(line, include_salary=True)
+        if not labels:
+            continue
+
+        window = " ".join(lines[index : index + 3])
+        amount_matches = list(re.finditer(
+            r"\$?\s*([\d,]+(?:\.\d{2})?)\s*(?:per\s+)?(week|weekly|fortnight|fortnightly|month|monthly|year|annual|annually)",
+            window,
+            flags=re.IGNORECASE,
+        ))
+        if not amount_matches:
+            continue
+
+        for label_index, label in enumerate(labels):
+            if label == "Salary" and not include_salary:
+                continue
+
+            amount_match = amount_matches[label_index] if label_index < len(amount_matches) else amount_matches[0]
+            amount = float(amount_match.group(1).replace(",", ""))
+            frequency = _normalise_frequency_word(amount_match.group(2))
+            key = (label, amount, frequency)
+            if key in seen:
+                continue
+
+            seen.add(key)
+            results.append({"label": label, "amount": amount, "frequency": frequency})
+
+    return results
+
+
+def _appfolio_income_label(line: str, include_salary: bool) -> str | None:
+    labels = _appfolio_income_labels(line, include_salary)
+    return labels[0] if labels else None
+
+
+def _appfolio_income_labels(line: str, include_salary: bool) -> list[str]:
+    lowered = line.lower()
+    matches: list[tuple[int, int, str]] = []
+    for candidate, display_label in APPFOLIO_INCOME_LABELS.items():
+        if candidate == "salary" and not include_salary:
+            continue
+        match = re.search(rf"\b{re.escape(candidate)}\b", lowered)
+        if match:
+            start, end = match.span()
+            if any(start < existing_end and end > existing_start for existing_start, existing_end, _ in matches):
+                continue
+            matches.append((start, end, display_label))
+    return [label for _, _, label in sorted(matches)]
 
 
 def _empty_employment() -> dict:
@@ -503,7 +578,7 @@ def _clean_property_line(line: str) -> str | None:
     line = re.sub(r"\bGldi?\b", "Qld", line, flags=re.IGNORECASE)
     line = re.sub(r"\b(\d{4})1\b", r"\1", line)
     line = re.sub(r"\s+\d{1,2}\s+[A-Z][a-z]+\s+\d{4}\b.*$", "", line)
-    line = line.replace("'", " ")
+    line = line.replace("'", " ").replace("’", " ")
     line = re.sub(r"\s+", " ", line).strip(" ,")
     if not line or re.fullmatch(r"\d+\s+\d+\s+\d+", line):
         return None
@@ -528,13 +603,13 @@ def _age_from_dob(dob: str | None) -> str | None:
 
 def _normalise_frequency_word(value: str) -> str:
     lowered = value.lower()
-    if lowered == "week":
+    if lowered in ("week", "weekly"):
         return "weekly"
-    if lowered == "fortnight":
+    if lowered in ("fortnight", "fortnightly"):
         return "fortnightly"
-    if lowered == "month":
+    if lowered in ("month", "monthly"):
         return "monthly"
-    if lowered == "year":
+    if lowered in ("year", "annual", "annually"):
         return "annual"
     return lowered
 
@@ -542,6 +617,6 @@ def _normalise_frequency_word(value: str) -> str:
 def _payslip_start(text: str) -> int:
     matches = [
         match.start()
-        for match in re.finditer(r"(?im)^(?:.*\bPay Slip For\s*:|.*\bPeriod Starting\s*:)", text)
+        for match in re.finditer(r"(?im)^(?:PAYSLIP\b|.*\bPay Slip For\s*:|.*\bPeriod Starting\s*:|Pay Period\s*:|Annual Salary\s*:|FTE Salary PA\s*:)", text)
     ]
     return min(matches) if matches else len(text)

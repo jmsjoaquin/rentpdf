@@ -25,6 +25,7 @@ def compute_income(parsed: dict, payslip_result: dict) -> dict:
             warnings.append("No payslip found")
             income = _income_from_stated_application(applicant, warnings)
 
+        annual_salary_reference = income["annualized"] if income["source"] != "none" else applicant.get("annual_salary_reference")
         income_by_applicant[name] = {
             "net_pay_amount": income["amount"],
             "raw_detected_value": income["raw_detected_value"],
@@ -32,7 +33,7 @@ def compute_income(parsed: dict, payslip_result: dict) -> dict:
             "annualized_net_income": income["annualized"],
             "income_source": income["source"],
             "selected_payslip_reference": income["reference"],
-            "annual_salary_reference": applicant.get("annual_salary_reference"),
+            "annual_salary_reference": annual_salary_reference,
             "confidence": income["confidence"],
         }
 
@@ -55,6 +56,21 @@ def compute_income(parsed: dict, payslip_result: dict) -> dict:
 def _income_from_payslips(payslips: list[dict], warnings: list[str]) -> dict | None:
     annualized_options: list[dict] = []
     for payslip in payslips:
+        annual_salary = payslip.get("annual_salary_reference")
+        if annual_salary is not None:
+            annualized_options.append(
+                {
+                    "amount": annual_salary,
+                    "raw_detected_value": annual_salary,
+                    "frequency": "annual",
+                    "annualized": round(annual_salary, 2),
+                    "source": "payslip_annual_salary",
+                    "reference": payslip.get("payment_date") or payslip.get("pay_period_end"),
+                    "confidence": "high",
+                }
+            )
+            continue
+
         amount = payslip.get("net_pay")
         source = "payslip_net"
         if amount is None:
